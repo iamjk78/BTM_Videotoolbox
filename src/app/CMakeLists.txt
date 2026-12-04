@@ -258,16 +258,6 @@ elseif(WIN32)
     # hlásil unresolved external). DockProgress_win.cpp, ITaskbarList3 —
     # progress na ikoně appky v taskbaru, #29.
     target_link_libraries(BTMVideotoolbox ole32 uuid)
-
-    # Ověření podpisu instalátoru aktualizace (ECDSA P-256 přes Windows CNG).
-    target_sources(BTMVideotoolbox PRIVATE UpdateSignature.cpp UpdateSignature.hpp)
-    target_link_libraries(BTMVideotoolbox bcrypt)
-    # Samotest pro CI (mimo adresář appky, ať se nebalí do instalátoru).
-    add_executable(update_signature_test ${CMAKE_SOURCE_DIR}/tests/update_signature_test.cpp UpdateSignature.cpp)
-    target_include_directories(update_signature_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(update_signature_test bcrypt)
-    set_target_properties(update_signature_test PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests")
 else()
     target_sources(BTMVideotoolbox PRIVATE PlatformThreadGuard_other.cpp SystemThermalState_other.cpp)
 endif()

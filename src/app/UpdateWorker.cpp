@@ -19,7 +19,6 @@
 #include <algorithm>
 
 #ifdef Q_OS_WIN
-#include "UpdateSignature.hpp"
 #endif
 
 namespace {
@@ -206,7 +205,6 @@ void UpdateWorker::downloadAndInstall(const QString &installerUrl, const QString
         emit installFailed(QStringLiteral("Adresa instalátoru není z důvěryhodného zdroje."));
         return;
     }
-    const QString signatureUrl = installerUrl + QStringLiteral(".sig");
 
     QString error;
     QByteArray checksumRaw;
@@ -217,13 +215,6 @@ void UpdateWorker::downloadAndInstall(const QString &installerUrl, const QString
     }
     if (!parseExpectedHash(checksumRaw, installerFileName, &expectedHash)) {
         emit installFailed(QStringLiteral("Kontrolní součet pro %1 nebyl nalezen.").arg(installerFileName));
-        return;
-    }
-
-    QByteArray signature;
-    if (!httpGet(QUrl(signatureUrl), &signature, &error, kMaxSmallFileBytes) || signature.isEmpty()) {
-        emit installFailed(QStringLiteral(
-            "Instalátor nemá podpis — aktualizace se z bezpečnostních důvodů neprovede."));
         return;
     }
 
@@ -289,19 +280,6 @@ void UpdateWorker::downloadAndInstall(const QString &installerUrl, const QString
         QFile::remove(localPath);
         emit installFailed(QStringLiteral(
             "Ověření integrity staženého souboru selhalo — instalace zrušena."));
-        return;
-    }
-
-    // Kontrolní součet chrání jen před poškozením přenosu; původ instalátoru
-    // ověřuje až podpis vydavatele.
-    UpdateSignature::Digest digest;
-    const QByteArray raw = hash.result();
-    std::copy_n(raw.constBegin(), digest.size(), digest.begin());
-    std::string signatureError;
-    if (!UpdateSignature::verify(digest, signature.toStdString(), &signatureError)) {
-        QFile::remove(localPath);
-        emit installFailed(QStringLiteral("Podpis instalátoru není platný (%1) — instalace zrušena.")
-                               .arg(QString::fromStdString(signatureError)));
         return;
     }
 

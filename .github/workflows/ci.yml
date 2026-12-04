@@ -72,22 +72,3 @@ jobs:
 
       - name: Build
         run: cmake --build build --config Release --parallel
-
-      # Samotest ověření podpisu aktualizací (Windows CNG): vlastní dočasný klíč,
-      # platný podpis musí projít a po změně obsahu souboru musí selhat.
-      - name: Update signature self-test
-        shell: bash
-        run: |
-          test_exe=$(find build/tests -name update_signature_test.exe | head -n 1)
-          openssl ecparam -name prime256v1 -genkey -noout -out test_key.pem
-          pub=$(openssl ec -in test_key.pem -pubout -outform DER 2>/dev/null | tail -c 64 | od -An -v -tx1 | tr -d ' \n')
-          x=${pub:0:64}; y=${pub:64:64}
-          echo "payload" > payload.bin
-          openssl dgst -sha256 -sign test_key.pem -out sig.der payload.bin
-          base64 -w0 sig.der > payload.sig
-          "$test_exe" payload.bin payload.sig "$x" "$y"
-          echo "tampered" >> payload.bin
-          if "$test_exe" payload.bin payload.sig "$x" "$y"; then
-            echo "Tampered file was accepted!" >&2
-            exit 1
-          fi

@@ -23,7 +23,7 @@ const VersionEntry kChangelog[] = {
     {"0.2.24", R"HTML(
 <li><b>Aplikace je open source</b> (GPL v3): zdrojový kód, instalátory i
     hlášení chyb jsou na GitHubu. <b>Aktualizace</b> se teď hledají přímo
-    v GitHub Releases — stahují se po ověření podpisu, na macOS appka nabídne
+    v GitHub Releases — stahují se po ověření kontrolního součtu, na macOS appka nabídne
     otevření stránky vydání.</li>
 <li><b>Kontakt</b>: tlačítko otevře předvyplněný e-mail, nebo hlášení na
     GitHubu (appka už sama žádnou poštu neodesílá).</li>
@@ -61,10 +61,6 @@ const VersionEntry kChangelog[] = {
     doleva, doprava, o 180 stupňů) a volba <b>Platnost</b> — nastavení
     velikosti a otočení platí buď pro všechny obrázky v seznamu, nebo jen
     pro ten, který je právě v náhledu.</li>
-<li><b>Aktualizace jsou podepsané</b>: appka před instalací ověří podpis
-    instalátoru vydavatele, ne jen kontrolní součet. K instalátoru na sdílené
-    složce patří i soubor <b>.sig</b>. Síťové spojení s časovým limitem —
-    appka se při výpadku sítě už nezasekne a jde zavřít.</li>
 <li>Vydání obsahuje i <b>dmg instalátor pro macOS</b> (Apple Silicon, nepodepsaný).</li>
 <li>Při volbě <b>Přepsat</b> se původní soubor nahradí až po úspěšném
     zpracování — při chybě nebo zrušení zůstane beze změny.</li>

@@ -143,28 +143,6 @@ jobs:
           Move-Item "installer\output\BTMVideotoolbox-Setup.exe" `
                     "BTMVideotoolbox-Setup-${{ steps.version.outputs.version }}.exe"
 
-      # Podpis instalátoru soukromým klíčem (secret UPDATE_SIGNING_KEY) — appka při
-      # aktualizaci ověřuje zapečeným veřejným klíčem; bez platného podpisu se
-      # aktualizace neprovede. Hned se ověří i zapečeným klíčem, ať se nevydá release,
-      # který by si starší buildy (po přechodu na podepsané) nenainstalovaly.
-      - name: Sign installer
-        shell: bash
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          if [ -z "$UPDATE_SIGNING_KEY" ]; then
-            echo "Secret UPDATE_SIGNING_KEY is not set." >&2
-            exit 1
-          fi
-          installer="BTMVideotoolbox-Setup-$VERSION.exe"
-          printf '%s\n' "$UPDATE_SIGNING_KEY" > signing_key.pem
-          openssl dgst -sha256 -sign signing_key.pem -out installer.sig.der "$installer"
-          base64 -w0 installer.sig.der > "$installer.sig"
-          rm -f signing_key.pem installer.sig.der
-          test_exe=$(find build/tests -name update_signature_test.exe | head -n 1)
-          "$test_exe" "$installer" "$installer.sig"
-
       - name: Generate checksums
         shell: pwsh
         run: |
@@ -182,7 +160,7 @@ jobs:
           $installerName = "BTMVideotoolbox-Setup-${{ steps.version.outputs.version }}.exe"
           $checksumName = "BTMVideotoolbox-Setup-${{ steps.version.outputs.version }}.sha256.txt"
           gh release create $env:GITHUB_REF_NAME `
-              $installerName $checksumName "$installerName.sig" `
+              $installerName $checksumName `
               --title "BTM Videotoolbox ${{ steps.version.outputs.version }}" `
               --generate-notes
 
