@@ -1,0 +1,93 @@
+name: CI
+
+# Ověření, že se appka sestaví na Windows (cílová platforma produkčního
+# vydání). Spouští se VÝHRADNĚ ručně (Actions → CI → Run workflow, nebo
+# `gh workflow run ci.yml`), ne automaticky při pushi ani v pull requestech.
+# Stejná konfigurace jako release.yml (Release, x64-windows-release,
+# Qt 6.8.1), jen bez balení instalátoru a bez publikace.
+#
+# Běh na main zároveň plní vcpkg cache (FFmpeg/x264/x265 trvají ~30 min ze
+# zdrojáků): cache vytvořená na výchozí větvi je viditelná pro ostatní větve
+# i pro release na tagu. Klíč je záměrně stejný jako v release.yml.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Nové ruční spuštění na stejné větvi zruší rozběhnutý (už zastaralý) běh —
+# build trvá desítky minut a výsledek starší revize nikoho nezajímá.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build (Windows, Release)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Verze obrazu runneru v klíči cache — viz vysvětlení v release.yml
+      # (vcpkg páruje binárky podle ABI hashe zahrnujícího verzi MSVC).
+      - name: Determine runner image version
+        id: image
+        shell: pwsh
+        run: |
+          "version=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
+
+      - name: Cache vcpkg archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~\AppData\Local\vcpkg\archives
+            build\vcpkg_installed
+          key: vcpkg-windows-${{ steps.image.outputs.version }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-windows-${{ steps.image.outputs.version }}-
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
+        with:
+          version: '6.8.1'
+          cache: true
+
+      # K sestavení nejsou potřeba žádné secrets, takže CI běží bezpečně i
+      # v pull requestech z forků.
+      - name: Configure
+        shell: pwsh
+        run: |
+          $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
+          if (-not $vcpkgRoot) {
+            $vcpkgRoot = "C:\vcpkg"
+          }
+          cmake -S . -B build `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DVCPKG_ROOT="$vcpkgRoot" `
+            -DCMAKE_TOOLCHAIN_FILE="$vcpkgRoot/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      # Samotest ověření podpisu aktualizací (Windows CNG): vlastní dočasný klíč,
+      # platný podpis musí projít a po změně obsahu souboru musí selhat.
+      - name: Update signature self-test
+        shell: bash
+        run: |
+          test_exe=$(find build/tests -name update_signature_test.exe | head -n 1)
+          openssl ecparam -name prime256v1 -genkey -noout -out test_key.pem
+          pub=$(openssl ec -in test_key.pem -pubout -outform DER 2>/dev/null | tail -c 64 | od -An -v -tx1 | tr -d ' \n')
+          x=${pub:0:64}; y=${pub:64:64}
+          echo "payload" > payload.bin
+          openssl dgst -sha256 -sign test_key.pem -out sig.der payload.bin
+          base64 -w0 sig.der > payload.sig
+          "$test_exe" payload.bin payload.sig "$x" "$y"
+          echo "tampered" >> payload.bin
+          if "$test_exe" payload.bin payload.sig "$x" "$y"; then
+            echo "Tampered file was accepted!" >&2
+            exit 1
+          fi

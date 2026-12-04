@@ -1,0 +1,29 @@
+{
+  "name": "btm-videotoolbox",
+  "version-string": "0.1.0",
+  "description": "Qt6/FFmpeg nástroje pro přípravu videí a obrázků pro CMS/mediaplayery",
+  "dependencies": [
+    {
+      "name": "ffmpeg",
+      "$comment": "avformat/avcodec/avutil/swscale jsou vždy součástí ffmpeg portu — nejsou samostatné features."
+    },
+    {
+      "name": "ffmpeg",
+      "features": ["nvcodec", "qsv", "x264", "x265", "gpl"],
+      "platform": "windows",
+      "$comment": "Windows HW dekódování: NVENC/NVDEC (NVIDIA) + Intel QuickSync. D3D11VA/DXVA2 (AMD/Intel/NVIDIA) jsou na Windows zapnuté automaticky. x264/x265 (+gpl, bez kterého se nezkompilují) — appka na H.264/H.265 kódování VŽDY vyžaduje tenhle konkrétní softwarový encoder (viz VideoEncoderCommon::setupEncoderContext, preset/CRF), ne libovolný HW encoder, který by FFmpeg pro daný codec ID jinak sám nabídl (viz v0.2.2: h264_d3d12va). Bez týhle featury by appka na Windows H.264/H.265 kódování vůbec nešla použít."
+    },
+    {
+      "name": "ffmpeg",
+      "features": ["nvcodec", "vaapi", "x264", "x265", "gpl"],
+      "platform": "linux",
+      "$comment": "Linux HW dekódování: VAAPI (AMD/Intel) + NVDEC (NVIDIA). x264/x265/gpl — viz poznámka u Windows výš, stejný důvod."
+    },
+    {
+      "name": "ffmpeg",
+      "features": ["x264", "x265", "gpl"],
+      "platform": "osx",
+      "$comment": "macOS HW dekódování (VideoToolbox, Intel i Apple Silicon) vcpkg ffmpeg port zapíná na Darwinu automaticky, není to samostatná feature (na rozdíl od VAAPI/QSV/NVCODEC na Windows/Linuxu) — samostatná 'videotoolbox' feature v portu existovala jen dřív a byla odstraněna, viz portfile.cmake (--enable-videotoolbox natvrdo pro target-os=darwin). x264/x265/gpl — viz poznámka u Windows výš, stejný důvod."
+    }
+  ]
+}

@@ -1,0 +1,307 @@
+name: Release
+
+# Publikace nové verze: push tagu vX.Y (např. v0.1) vytvoří GitHub Release
+# s Windows instalátorem a SHA256SUMS.txt; po něm se k release přidá
+# nepodepsané macOS .dmg (Apple Silicon) — selhání macOS jobu tak Windows
+# vydání neblokuje. Ruční spuštění (workflow_dispatch) vyzkouší jen sestavení
+# macOS .dmg a nic nepublikuje (dmg je k stažení jako artefakt běhu).
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-windows:
+    name: Build installer & create release
+    if: github.ref_type == 'tag'
+    runs-on: windows-latest
+    permissions:
+      contents: write  # vytvoření GitHub Release
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # ImageVersion je systémová proměnná prostředí, kterou GitHub sám
+      # nastavuje na hostovaných runnerech (viz jejich dokumentace k
+      # "software and image version") — mění se při každé aktualizaci
+      # obrazu runneru (novější MSVC/Visual Studio apod.). Actions `env`
+      # kontext vidí jen proměnné zapsané přes GITHUB_ENV, ne libovolné OS
+      # proměnné, proto se musí explicitně přečíst a zapsat jako output.
+      - name: Determine runner image version
+        id: image
+        shell: pwsh
+        run: |
+          "version=$env:ImageOS-$env:ImageVersion" >> $env:GITHUB_OUTPUT
+
+      # Binary cache pro vcpkg — FFmpeg/x264/x265 se buildují ze source a
+      # dohromady trvají přes 30 minut. Klíč obsahuje kromě vcpkg.json i
+      # verzi image runneru, protože vcpkg si binárky v cache páruje podle
+      # vlastního "ABI hashe" (zahrnuje verzi kompilátoru) — když GitHub
+      # tiše aktualizuje windows-latest na novější MSVC, staré binárky
+      # přestanou sedět a vcpkg je bez ohledu na "cache hit" potichu znovu
+      # sestaví ze zdrojáků (v0.2.16: 24 min jen FFmpeg, +10 min x264/x265,
+      # cache přitom nahlásila "hit"). GitHub Actions navíc cache pod
+      # existujícím klíčem nikdy nepřepíše, takže jednou takhle zastaralý
+      # záznam by zůstal navěky neužitečný. Verze v klíči zajistí, že se
+      # při každé změně toolchainu vytvoří nový klíč = nový, funkční cache.
+      #
+      # restore-keys úmyslně obsahuje verzi image runneru, ne jen
+      # "vcpkg-windows-" — fallback na cache z JINÉ verze runneru by měl
+      # přesně tenhle problém (nekompatibilní ABI, restore 0 balíčků).
+      - name: Cache vcpkg archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~\AppData\Local\vcpkg\archives
+            build\vcpkg_installed
+          key: vcpkg-windows-${{ steps.image.outputs.version }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-windows-${{ steps.image.outputs.version }}-
+
+      # Verze z tagu (v0.1 → 0.1) + kontrola shody s CMakeLists.txt.
+      - name: Determine version
+        id: version
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          # Verze projektu se čte přesně (ne podřetězec — tag v0.2.2 by jinak prošel
+          # i při verzi 0.2.22 a stejně tak čísla z cmake_minimum_required).
+          $cmake = Get-Content CMakeLists.txt -Raw
+          if (-not ($cmake -match 'project\(BTMVideotoolbox VERSION ([0-9.]+)')) {
+            Write-Error "Cannot find project VERSION in CMakeLists.txt."
+            exit 1
+          }
+          if ($Matches[1] -ne $version) {
+            Write-Error "Tag $env:GITHUB_REF_NAME does not match project VERSION $($Matches[1]) in CMakeLists.txt. Bump the version and re-tag."
+            exit 1
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@a9c63c7c123f3069cff414e7e482d95dfa9d8125 # v4.4.1
+        with:
+          version: '6.8.1'
+          cache: true
+
+      - name: Configure
+        shell: pwsh
+        run: |
+          $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
+          if (-not $vcpkgRoot) {
+            $vcpkgRoot = "C:\vcpkg"
+          }
+          # x64-windows-release: vcpkg community triplet, který builduje jen
+          # Release konfiguraci (default x64-windows builduje Release i Debug
+          # zároveň — zbytečně zdvojnásobuje čas kompilace FFmpeg).
+          cmake -S . -B build `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DVCPKG_ROOT="$vcpkgRoot" `
+            -DCMAKE_TOOLCHAIN_FILE="$vcpkgRoot/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          # Exe (i vcpkg-applocal FFmpeg DLL vedle něj) leží v build\src\app\Release,
+          # ne v build\Release — BTMVideotoolbox je target v podadresáři src/app.
+          $buildOutDir = "build\src\app\Release"
+          $deployDir = "dist\BTMVideotoolbox"
+          New-Item -ItemType Directory -Force -Path $deployDir | Out-Null
+          Copy-Item "$buildOutDir\*" "$deployDir\" -Recurse
+
+          & "$env:QT_ROOT_DIR\bin\windeployqt.exe" --release --no-translations `
+              --no-system-d3d-compiler "$deployDir\BTMVideotoolbox.exe"
+
+          # Zkopírovat všechny MSVC runtime DLL z VC Redist CRT adresáře.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath  = & $vswhere -latest -property installationPath
+          $crtDir  = Get-ChildItem "$vsPath\VC\Redist\MSVC\*\x64\*CRT" |
+                       Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+          Get-ChildItem "$crtDir\*.dll" | ForEach-Object { Copy-Item $_.FullName "$deployDir\" }
+
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" `
+              /DAppVersion=${{ steps.version.outputs.version }} `
+              /DSourceDir=..\dist\BTMVideotoolbox `
+              installer\setup.iss
+          # Verze v názvu — appka (UpdateChecker) hledá nejnovější instalátor
+          # na síťové sdílené složce podle čísla verze v názvu souboru, ne
+          # podle podsložek ani data.
+          Move-Item "installer\output\BTMVideotoolbox-Setup.exe" `
+                    "BTMVideotoolbox-Setup-${{ steps.version.outputs.version }}.exe"
+
+      # Podpis instalátoru soukromým klíčem (secret UPDATE_SIGNING_KEY) — appka při
+      # aktualizaci ověřuje zapečeným veřejným klíčem; bez platného podpisu se
+      # aktualizace neprovede. Hned se ověří i zapečeným klíčem, ať se nevydá release,
+      # který by si starší buildy (po přechodu na podepsané) nenainstalovaly.
+      - name: Sign installer
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "Secret UPDATE_SIGNING_KEY is not set." >&2
+            exit 1
+          fi
+          installer="BTMVideotoolbox-Setup-$VERSION.exe"
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > signing_key.pem
+          openssl dgst -sha256 -sign signing_key.pem -out installer.sig.der "$installer"
+          base64 -w0 installer.sig.der > "$installer.sig"
+          rm -f signing_key.pem installer.sig.der
+          test_exe=$(find build/tests -name update_signature_test.exe | head -n 1)
+          "$test_exe" "$installer" "$installer.sig"
+
+      - name: Generate checksums
+        shell: pwsh
+        run: |
+          $installerName = "BTMVideotoolbox-Setup-${{ steps.version.outputs.version }}.exe"
+          $checksumName = "BTMVideotoolbox-Setup-${{ steps.version.outputs.version }}.sha256.txt"
+          $hash = (Get-FileHash -Algorithm SHA256 $installerName).Hash.ToLower()
+          "$hash  $installerName" | Out-File -Encoding ascii $checksumName
+          Get-Content $checksumName
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $installerName = "BTMVideotoolbox-Setup-${{ steps.version.outputs.version }}.exe"
+          $checksumName = "BTMVideotoolbox-Setup-${{ steps.version.outputs.version }}.sha256.txt"
+          gh release create $env:GITHUB_REF_NAME `
+              $installerName $checksumName "$installerName.sig" `
+              --title "BTM Videotoolbox ${{ steps.version.outputs.version }}" `
+              --generate-notes
+
+  # Nepodepsané .dmg pro Apple Silicon (runner macos-latest je arm64). FFmpeg
+  # (se x264/x265) se staticky sestaví přes vcpkg (triplet arm64-osx), Qt je
+  # z Homebrew a do bundlu se nasadí macdeployqt.
+  build-macos:
+    name: Build macOS dmg
+    needs: release-windows
+    if: ${{ !cancelled() && (needs.release-windows.result == 'success' || needs.release-windows.result == 'skipped') }}
+    runs-on: macos-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write  # přidání dmg k release
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Determine version
+        id: version
+        run: |
+          version=$(sed -n 's/^project(BTMVideotoolbox VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ -z "$version" ]; then
+            echo "Cannot find project VERSION in CMakeLists.txt." >&2
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match project VERSION $version." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      # Stejná logika klíče jako u Windows (vcpkg páruje binárky podle ABI hashe
+      # zahrnujícího verzi kompilátoru, proto verze obrazu runneru v klíči).
+      - name: Cache vcpkg archives
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/vcpkg/archives
+            build/vcpkg_installed
+          key: vcpkg-macos-${{ steps.version.outputs.image }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-macos-${{ steps.version.outputs.image }}-
+
+      - name: Install tools and Qt
+        run: brew install qt pkg-config autoconf automake libtool nasm
+
+      - name: Configure
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DVCPKG_ROOT="$VCPKG_INSTALLATION_ROOT" \
+            -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+            -DVCPKG_TARGET_TRIPLET=arm64-osx \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          app=build/src/app/BTMVideotoolbox.app
+          "$(brew --prefix qt)/bin/macdeployqt" "$app" -libpath="$(brew --prefix)/lib"
+
+          # Pluginy, které appka nepoužívá a jejichž závislosti (QtPdf, QtSvg,
+          # QtVirtualKeyboard, libwebp…) macdeployqt z Homebrew nenasadí —
+          # v bundlu by zůstaly s nevyřešenými @rpath. Po úpravě knihoven se
+          # bundle znovu podepíše ad hoc (původní podpis už by neplatil).
+          rm -f "$app"/Contents/PlugIns/imageformats/libqpdf.dylib \
+                "$app"/Contents/PlugIns/imageformats/libqsvg.dylib \
+                "$app"/Contents/PlugIns/imageformats/libqwebp.dylib \
+                "$app"/Contents/PlugIns/iconengines/libqsvgicon.dylib \
+                "$app"/Contents/PlugIns/platforminputcontexts/libqtvirtualkeyboardplugin.dylib
+          find "$app/Contents/PlugIns" -name '*.dylib' | sort
+          codesign --force --deep --sign - "$app"
+
+          # Bundle musí být soběstačný: žádná závislost na Homebrew/vcpkg (řádek
+          # s vlastním install name knihovny, který otool vypisuje mezi
+          # závislostmi, se přeskočí).
+          bad=0
+          while IFS= read -r f; do
+            if otool -L "$f" 2>/dev/null | tail -n +2 | grep -v "/$(basename "$f") " \
+                 | grep -qE '/opt/homebrew|/usr/local|vcpkg'; then
+              echo "External dependency in $f"; otool -L "$f"; bad=1
+            fi
+          done < <(find "$app" -type f \( -name '*.dylib' -o -perm -111 \))
+          [ "$bad" -eq 0 ] || exit 1
+          codesign --verify --deep --strict "$app"
+
+          mkdir dmg-root
+          cp -R "$app" dmg-root/
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname "BTM Videotoolbox $VERSION" -srcfolder dmg-root \
+              -ov -format UDZO "BTMVideotoolbox-$VERSION-macOS-arm64.dmg"
+          shasum -a 256 "BTMVideotoolbox-$VERSION-macOS-arm64.dmg" \
+              > "BTMVideotoolbox-$VERSION-macOS-arm64.sha256.txt"
+          cat "BTMVideotoolbox-$VERSION-macOS-arm64.sha256.txt"
+
+      - name: Upload dmg to the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" \
+              "BTMVideotoolbox-$VERSION-macOS-arm64.dmg" \
+              "BTMVideotoolbox-$VERSION-macOS-arm64.sha256.txt" \
+              --repo "$GITHUB_REPOSITORY"
+
+      - name: Upload dmg as artifact (dry run)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-dmg
+          path: BTMVideotoolbox-*-macOS-arm64.*
+          if-no-files-found: error

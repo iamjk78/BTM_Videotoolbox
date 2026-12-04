@@ -1,0 +1,5 @@
+// Ikona .exe na Windows — na rozdíl od macOS (Info.plist + AppIcon.png
+// v Resources bundlu) se u Windows exe ikona musí zapéct přímo do
+// binárky přes resource skript. Zdroj (AppIcon.ico) je vygenerovaný
+// z téhož AppIcon.png, ať appka vypadá stejně na obou platformách.
+IDI_ICON1 ICON "AppIcon.ico"

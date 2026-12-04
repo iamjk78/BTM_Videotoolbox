@@ -1,0 +1,19 @@
+# Build artefakty
+build/
+.DS_Store
+ffmpeg-binaries/
+*.user
+
+# Citlivé údaje — nikdy do gitu. Reálné hodnoty žijí jen lokálně/na serveru.
+# Do repozitáře patří pouze *.example šablony s neškodnými ukázkovými hodnotami.
+config.ini
+*.local.ini
+secrets/
+.env
+
+# Testovací soubory (velká média, jen lokálně)
+Test_files/
+
+# Marketingové podklady a loga — mimo repozitář
+Logos/
+promo/
